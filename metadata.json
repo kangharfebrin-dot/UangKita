@@ -1,0 +1,8 @@
+{
+  "name": "UangKita",
+  "description": "Simple income and expense tracker with monthly reports and data export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
