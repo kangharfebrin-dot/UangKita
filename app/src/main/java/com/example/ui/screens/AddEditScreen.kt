@@ -1,73 +1,99 @@
 package com.example.ui.screens
 
-import kotlinx.coroutines.launch
 import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.TransactionType
+import com.example.domain.financial.MoneyFormatter
+import com.example.domain.financial.MoneyParser
+import com.example.domain.model.CashTransactionType
+import com.example.domain.model.CategoryDirection
+import com.example.domain.model.DomainResult
 import com.example.ui.theme.*
-import com.example.ui.viewmodel.AddEditViewModel
-import java.text.SimpleDateFormat
-import java.util.*
+import com.example.ui.viewmodel.KasUiState
+import com.example.utils.DateUtils
+import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddEditScreen(
-    viewModel: AddEditViewModel,
-    transactionId: Int?,
-    activeBookId: Int = 1,
-    onNavigateBack: () -> Unit
+    state: KasUiState,
+    initialType: CashTransactionType = CashTransactionType.INCOME,
+    replacesTransactionId: String? = null,
+    isDark: Boolean,
+    onNavigateBack: () -> Unit,
+    onSaveIncomeOrExpense: (
+        type: CashTransactionType,
+        accountId: String,
+        categoryId: String?,
+        activityId: String?,
+        dateIso: String,
+        amount: Long,
+        counterparty: String?,
+        description: String,
+        notes: String?,
+        saveAsDraft: Boolean,
+        replacesTxId: String?
+    ) -> Unit,
+    onSaveTransfer: (
+        sourceAccountId: String,
+        destinationAccountId: String,
+        dateIso: String,
+        amount: Long,
+        description: String,
+        notes: String?
+    ) -> Unit
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val focusManager = LocalFocusManager.current
-    val dateFormat = SimpleDateFormat("dd MMMM yyyy", Locale("id", "ID"))
-    val isDark = MaterialTheme.colorScheme.background == DarkBackground
+    val activeAccounts = remember(state.accounts) { state.accounts.filter { it.isActive } }
 
-    LaunchedEffect(transactionId, activeBookId) {
-        viewModel.loadTransaction(transactionId, activeBookId)
+    var selectedType by remember(initialType) { mutableStateOf(initialType) }
+    var amountStr by remember { mutableStateOf("") }
+    var selectedAccountId by remember(activeAccounts) { mutableStateOf(activeAccounts.firstOrNull()?.id.orEmpty()) }
+    var destinationAccountId by remember(activeAccounts) {
+        mutableStateOf(activeAccounts.getOrNull(1)?.id ?: activeAccounts.firstOrNull()?.id.orEmpty())
+    }
+    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
+    var selectedActivityId by remember { mutableStateOf<String?>(null) }
+    var dateIso by remember { mutableStateOf(DateUtils.todayIso()) }
+    var description by remember { mutableStateOf("") }
+    var counterparty by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val availableCategories = remember(state.categories, selectedType) {
+        val dir = if (selectedType == CashTransactionType.INCOME) CategoryDirection.INCOME.name else CategoryDirection.EXPENSE.name
+        state.categories.filter { it.isActive && it.direction == dir }
+    }
+
+    LaunchedEffect(availableCategories) {
+        if (selectedCategoryId == null || availableCategories.none { it.id == selectedCategoryId }) {
+            selectedCategoryId = availableCategories.firstOrNull()?.id
+        }
     }
 
     Scaffold(
@@ -75,12 +101,12 @@ fun AddEditScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { 
+                title = {
                     Text(
-                        if (transactionId == null) "Tambah Transaksi" else "Edit Transaksi", 
+                        if (replacesTransactionId != null) "Transaksi Pengganti" else "Catat Transaksi Kas",
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleMedium
-                    ) 
+                    )
                 },
                 navigationIcon = {
                     IconButton(
@@ -91,7 +117,7 @@ fun AddEditScreen(
                             .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f))
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack, 
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Kembali",
                             tint = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -100,456 +126,358 @@ fun AddEditScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         }
-    ) { paddingValues ->
-        val scrollState = rememberScrollState()
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(horizontal = 20.dp, vertical = 12.dp)
-                .verticalScroll(scrollState)
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = {
-                        focusManager.clearFocus()
-                    })
-                },
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Fluent Type Switcher (Income vs Expense)
+            // Fluent 3-Way Type Switcher (UangKita style)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        shape = RoundedCornerShape(16.dp)
-                    )
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                val isIncome = uiState.type == TransactionType.INCOME
-                
-                // Income Tab
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            color = if (isIncome) {
-                                if (isDark) IncomeBgDark else IncomeBgLight
-                            } else Color.Transparent
-                        )
-                        .clickable { viewModel.updateType(TransactionType.INCOME) }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowDownward,
-                            contentDescription = null,
-                            tint = if (isIncome) (if (isDark) IncomeColorDark else IncomeColorLight) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Uang Masuk",
-                            fontWeight = if (isIncome) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isIncome) (if (isDark) IncomeColorDark else IncomeColorLight) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-
-                // Expense Tab
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            color = if (!isIncome) {
-                                if (isDark) ExpenseBgDark else ExpenseBgLight
-                            } else Color.Transparent
-                        )
-                        .clickable { viewModel.updateType(TransactionType.EXPENSE) }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowUpward,
-                            contentDescription = null,
-                            tint = if (!isIncome) (if (isDark) ExpenseColorDark else ExpenseColorLight) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Uang Keluar",
-                            fontWeight = if (!isIncome) FontWeight.Bold else FontWeight.Medium,
-                            color = if (!isIncome) (if (isDark) ExpenseColorDark else ExpenseColorLight) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-            }
-
-            // Acrylic Hero Amount Input Card
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = 1.dp,
-                        color = if (uiState.type == TransactionType.INCOME) {
-                            (if (isDark) IncomeColorDark else IncomeColorLight).copy(alpha = 0.3f)
-                        } else {
-                            (if (isDark) ExpenseColorDark else ExpenseColorLight).copy(alpha = 0.3f)
-                        },
-                        shape = RoundedCornerShape(24.dp)
-                    ),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (uiState.type == TransactionType.INCOME) {
-                        (if (isDark) IncomeBgDark else IncomeBgLight).copy(alpha = 0.3f)
-                    } else {
-                        (if (isDark) ExpenseBgDark else ExpenseBgLight).copy(alpha = 0.3f)
-                    }
+                TypeSwitchTab(
+                    label = "Kas Masuk",
+                    icon = Icons.Default.ArrowDownward,
+                    selected = selectedType == CashTransactionType.INCOME,
+                    activeBg = if (isDark) IncomeBgDark else IncomeBgLight,
+                    activeTint = if (isDark) IncomeColorDark else IncomeColorLight,
+                    modifier = Modifier.weight(1f),
+                    onClick = { selectedType = CashTransactionType.INCOME; validationError = null }
                 )
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Text(
-                        text = "NOMINAL TRANSAKSI",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 1.sp
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = uiState.amountStr,
-                        onValueChange = { viewModel.updateAmount(it) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                        isError = !uiState.isAmountValid,
-                        prefix = { 
-                            Text(
-                                "Rp ", 
-                                fontWeight = FontWeight.Bold, 
-                                fontSize = 24.sp,
-                                color = if (uiState.type == TransactionType.INCOME) {
-                                    if (isDark) IncomeColorDark else IncomeColorLight
-                                } else {
-                                    if (isDark) ExpenseColorDark else ExpenseColorLight
-                                }
-                            ) 
-                        },
-                        trailingIcon = if (uiState.amountStr.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { viewModel.updateAmount("") }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = "Hapus nominal",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        } else null,
-                        textStyle = LocalTextStyle.current.copy(
-                            fontSize = 24.sp, 
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        visualTransformation = RupiahVisualTransformation(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
-                        )
-                    )
-                }
-            }
-
-            // Category Picker & Chips
-            val predefinedCategories = if (uiState.type == TransactionType.INCOME) {
-                listOf("Gaji", "Bonus", "Investasi", "Penjualan", "Hadiah", "Sampingan", "Utang", "Saldo Awal", "Celengan", "Pindah Kas", "Pemasukan Lain")
-            } else {
-                listOf("Makanan & Minuman", "Belanja", "Transportasi", "Tagihan & Utilitas", "Hiburan", "Kesehatan", "Pendidikan", "Bayar Utang", "Pindah Kas", "Sedekah", "Pengeluaran Lain")
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Pilih Kategori Cepat",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                TypeSwitchTab(
+                    label = "Kas Keluar",
+                    icon = Icons.Default.ArrowUpward,
+                    selected = selectedType == CashTransactionType.EXPENSE,
+                    activeBg = if (isDark) ExpenseBgDark else ExpenseBgLight,
+                    activeTint = if (isDark) ExpenseColorDark else ExpenseColorLight,
+                    modifier = Modifier.weight(1f),
+                    onClick = { selectedType = CashTransactionType.EXPENSE; validationError = null }
                 )
-                
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    predefinedCategories.forEach { catName ->
-                        val isSelected = uiState.category.equals(catName, ignoreCase = true)
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { viewModel.updateCategory(catName) },
-                            label = { Text(catName, fontSize = 13.sp) },
-                            leadingIcon = if (isSelected) {
-                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                            shape = RoundedCornerShape(20.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
-
-                var showCategoryDropdown by remember { mutableStateOf(false) }
-
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = uiState.category,
-                        onValueChange = { viewModel.updateCategory(it) },
-                        label = { Text("Kategori Custom / Terpilih") },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Misal: Makanan, Gaji, dll.") },
-                        leadingIcon = {
-                            Icon(Icons.Default.Label, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        },
-                        trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (uiState.category.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.updateCategory("") }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Clear,
-                                            contentDescription = "Hapus kategori",
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                IconButton(onClick = { showCategoryDropdown = !showCategoryDropdown }) {
-                                    Icon(
-                                        imageVector = if (showCategoryDropdown) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
-                                        contentDescription = "Pilih Kategori"
-                                    )
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp)
+                if (replacesTransactionId == null) {
+                    TypeSwitchTab(
+                        label = "Transfer",
+                        icon = Icons.Default.SwapHoriz,
+                        selected = selectedType == CashTransactionType.TRANSFER,
+                        activeBg = MaterialTheme.colorScheme.primaryContainer,
+                        activeTint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedType = CashTransactionType.TRANSFER; validationError = null }
                     )
-                    DropdownMenu(
-                        expanded = showCategoryDropdown,
-                        onDismissRequest = { showCategoryDropdown = false },
-                        modifier = Modifier.fillMaxWidth(0.9f)
-                    ) {
-                        predefinedCategories.forEach { categoryName ->
-                            DropdownMenuItem(
-                                text = { Text(categoryName) },
-                                onClick = {
-                                    viewModel.updateCategory(categoryName)
-                                    showCategoryDropdown = false
-                                }
-                            )
-                        }
-                    }
                 }
             }
 
-            // Description Input
+            // Nominal Input
             OutlinedTextField(
-                value = uiState.description,
-                onValueChange = { viewModel.updateDescription(it) },
-                label = { Text("Keterangan / Catatan") },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Tambahkan catatan opsional...") },
-                leadingIcon = {
-                    Icon(Icons.Default.EditNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                },
-                trailingIcon = if (uiState.description.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { viewModel.updateDescription("") }) {
-                            Icon(
-                                imageVector = Icons.Default.Clear,
-                                contentDescription = "Hapus keterangan",
-                                modifier = Modifier.size(18.dp)
-                            )
+                value = amountStr,
+                onValueChange = { amountStr = it.filter { ch -> ch.isDigit() || ch == '.' }; validationError = null },
+                label = { Text("Nominal (Rp) *") },
+                prefix = { Text("Rp ", fontWeight = FontWeight.Bold) },
+                trailingIcon = {
+                    if (amountStr.isNotEmpty()) {
+                        IconButton(onClick = { amountStr = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Hapus")
                         }
                     }
-                } else null,
-                minLines = 2,
-                shape = RoundedCornerShape(16.dp)
-            )
-
-            // Date Picker Card
-            val calendar = Calendar.getInstance().apply { timeInMillis = uiState.dateMillis }
-            val datePickerDialog = DatePickerDialog(
-                context,
-                { _, year, month, dayOfMonth ->
-                    val newCalendar = Calendar.getInstance().apply {
-                        set(year, month, dayOfMonth)
-                    }
-                    viewModel.updateDate(newCalendar.timeInMillis)
                 },
-                calendar.get(Calendar.YEAR),
-                calendar.get(Calendar.MONTH),
-                calendar.get(Calendar.DAY_OF_MONTH)
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
             )
 
-            OutlinedCard(
-                onClick = { datePickerDialog.show() },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            // Account Selector(s)
+            var showSourceMenu by remember { mutableStateOf(false) }
+            val sourceAccName = activeAccounts.firstOrNull { it.id == selectedAccountId }?.name ?: "Pilih Akun Kas"
+            val sourceBal = state.accountsWithBalance.firstOrNull { it.accountId == selectedAccountId }?.balance ?: 0L
+
+            ExposedDropdownMenuBox(
+                expanded = showSourceMenu,
+                onExpandedChange = { showSourceMenu = it }
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                OutlinedTextField(
+                    value = "$sourceAccName (${MoneyFormatter.format(sourceBal)})",
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text(if (selectedType == CashTransactionType.TRANSFER) "Akun Asal *" else "Akun Kas *") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showSourceMenu) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                ExposedDropdownMenu(expanded = showSourceMenu, onDismissRequest = { showSourceMenu = false }) {
+                    activeAccounts.forEach { acc ->
+                        val b = state.accountsWithBalance.firstOrNull { it.accountId == acc.id }?.balance ?: 0L
+                        DropdownMenuItem(
+                            text = { Text("${acc.name} — ${MoneyFormatter.format(b)}") },
+                            onClick = { selectedAccountId = acc.id; showSourceMenu = false }
+                        )
+                    }
+                }
+            }
+
+            if (selectedType == CashTransactionType.TRANSFER) {
+                var showDestMenu by remember { mutableStateOf(false) }
+                val destAccName = activeAccounts.firstOrNull { it.id == destinationAccountId }?.name ?: "Pilih Akun Tujuan"
+                ExposedDropdownMenuBox(
+                    expanded = showDestMenu,
+                    onExpandedChange = { showDestMenu = it }
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CalendarToday,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                "Tanggal Transaksi",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                dateFormat.format(Date(uiState.dateMillis)),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                    OutlinedTextField(
+                        value = destAccName,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Akun Tujuan *") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showDestMenu) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    ExposedDropdownMenu(expanded = showDestMenu, onDismissRequest = { showDestMenu = false }) {
+                        activeAccounts.forEach { acc ->
+                            DropdownMenuItem(
+                                text = { Text(acc.name) },
+                                onClick = { destinationAccountId = acc.id; showDestMenu = false }
                             )
                         }
                     }
-                    Text(
-                        "Ubah",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
+                }
+            } else {
+                // Category Selector
+                var showCatMenu by remember { mutableStateOf(false) }
+                val catName = availableCategories.firstOrNull { it.id == selectedCategoryId }?.name ?: "Pilih Kategori"
+                ExposedDropdownMenuBox(
+                    expanded = showCatMenu,
+                    onExpandedChange = { showCatMenu = it }
+                ) {
+                    OutlinedTextField(
+                        value = catName,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Kategori *") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showCatMenu) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    ExposedDropdownMenu(expanded = showCatMenu, onDismissRequest = { showCatMenu = false }) {
+                        availableCategories.forEach { cat ->
+                            DropdownMenuItem(
+                                text = { Text(cat.name) },
+                                onClick = { selectedCategoryId = cat.id; showCatMenu = false }
+                            )
+                        }
+                    }
+                }
+
+                // Optional Activity (RAB) Selector
+                if (state.activities.isNotEmpty()) {
+                    var showActMenu by remember { mutableStateOf(false) }
+                    val actName = state.activities.firstOrNull { it.activity.id == selectedActivityId }?.activity?.name ?: "Tidak terkait kegiatan"
+                    ExposedDropdownMenuBox(
+                        expanded = showActMenu,
+                        onExpandedChange = { showActMenu = it }
+                    ) {
+                        OutlinedTextField(
+                            value = actName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Kegiatan / RAB (Opsional)") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showActMenu) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        ExposedDropdownMenu(expanded = showActMenu, onDismissRequest = { showActMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Tidak terkait kegiatan") },
+                                onClick = { selectedActivityId = null; showActMenu = false }
+                            )
+                            state.activities.forEach { item ->
+                                DropdownMenuItem(
+                                    text = { Text("${item.activity.name} (Sisa RAB: ${MoneyFormatter.format(item.summary.remainingBudget)})") },
+                                    onClick = { selectedActivityId = item.activity.id; showActMenu = false }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Date Picker
+            OutlinedTextField(
+                value = "${DateUtils.formatFullDisplayDate(dateIso)} ($dateIso)",
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Tanggal Transaksi *") },
+                trailingIcon = {
+                    IconButton(onClick = {
+                        val cal = Calendar.getInstance().apply { timeInMillis = DateUtils.isoDateToMillis(dateIso) }
+                        DatePickerDialog(
+                            context,
+                            { _, y, m, d -> dateIso = String.format("%04d-%02d-%02d", y, m + 1, d) },
+                            cal.get(Calendar.YEAR),
+                            cal.get(Calendar.MONTH),
+                            cal.get(Calendar.DAY_OF_MONTH)
+                        ).show()
+                    }) {
+                        Icon(Icons.Default.CalendarToday, contentDescription = "Pilih Tanggal")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Keterangan") },
+                placeholder = { Text("Contoh: Pembelian konsumsi kerja bakti") },
+                trailingIcon = {
+                    if (description.isNotEmpty()) {
+                        IconButton(onClick = { description = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Hapus")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            if (selectedType != CashTransactionType.TRANSFER) {
+                OutlinedTextField(
+                    value = counterparty,
+                    onValueChange = { counterparty = it },
+                    label = { Text(if (selectedType == CashTransactionType.INCOME) "Sumber / Donatur (Opsional)" else "Penerima / Toko (Opsional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Catatan Tambahan (Opsional)") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            if (validationError != null) {
+                Text(validationError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+
+            fun validateAndSubmit(asDraft: Boolean) {
+                val parsed = MoneyParser.parsePositiveRupiah(amountStr)
+                if (parsed is DomainResult.Failure) {
+                    validationError = parsed.error.message
+                    return
+                }
+                val amount = (parsed as DomainResult.Success).data
+                if (selectedAccountId.isBlank()) {
+                    validationError = "Pilih akun kas terlebih dahulu."
+                    return
+                }
+                if (selectedType == CashTransactionType.TRANSFER) {
+                    if (destinationAccountId.isBlank() || destinationAccountId == selectedAccountId) {
+                        validationError = "Pilih akun tujuan yang berbeda dari akun asal."
+                        return
+                    }
+                    onSaveTransfer(
+                        selectedAccountId,
+                        destinationAccountId,
+                        dateIso,
+                        amount,
+                        description.ifBlank { "Transfer antar-akun kas" },
+                        notes.takeIf { it.isNotBlank() }
+                    )
+                } else {
+                    onSaveIncomeOrExpense(
+                        selectedType,
+                        selectedAccountId,
+                        selectedCategoryId,
+                        selectedActivityId,
+                        dateIso,
+                        amount,
+                        counterparty.takeIf { it.isNotBlank() },
+                        description.ifBlank { "-" },
+                        notes.takeIf { it.isNotBlank() },
+                        asDraft,
+                        replacesTransactionId
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Primary Save Action Button
-            Button(
-                onClick = {
-                    if (viewModel.saveTransaction()) {
-                        onNavigateBack()
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                enabled = uiState.amountStr.isNotBlank(),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Simpan Transaksi", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (selectedType != CashTransactionType.TRANSFER) {
+                    OutlinedButton(
+                        onClick = { validateAndSubmit(asDraft = true) },
+                        enabled = !state.isBusy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Simpan Draft")
+                    }
+                }
+                Button(
+                    onClick = { validateAndSubmit(asDraft = false) },
+                    enabled = !state.isBusy,
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    if (state.isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text("Simpan & Catat", fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         }
     }
 }
 
-class RupiahVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val original = text.text
-        if (original.isEmpty()) {
-            return TransformedText(AnnotatedString(""), OffsetMapping.Identity)
+@Composable
+private fun TypeSwitchTab(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    activeBg: Color,
+    activeTint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) activeBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) activeTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) activeTint else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-
-        val formatted = formatDigitsWithDots(original)
-
-        val offsetMapping = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int {
-                if (offset <= 0) return 0
-                if (offset > original.length) return formatted.length
-
-                var originalIdx = 0
-                var formattedIdx = 0
-
-                while (originalIdx < offset && formattedIdx < formatted.length) {
-                    if (formatted[formattedIdx] == '.') {
-                        formattedIdx++
-                    } else {
-                        originalIdx++
-                        formattedIdx++
-                    }
-                }
-                return formattedIdx
-            }
-
-            override fun transformedToOriginal(offset: Int): Int {
-                if (offset <= 0) return 0
-                if (offset > formatted.length) return original.length
-
-                var originalIdx = 0
-                var formattedIdx = 0
-
-                while (originalIdx < original.length && formattedIdx < offset) {
-                    if (formatted[formattedIdx] == '.') {
-                        formattedIdx++
-                    } else {
-                        originalIdx++
-                        formattedIdx++
-                    }
-                }
-                return originalIdx
-            }
-        }
-
-        return TransformedText(AnnotatedString(formatted), offsetMapping)
-    }
-
-    private fun formatDigitsWithDots(digits: String): String {
-        val sb = StringBuilder()
-        val len = digits.length
-        for (i in 0 until len) {
-            sb.append(digits[i])
-            val digitsRemaining = len - 1 - i
-            if (digitsRemaining > 0 && digitsRemaining % 3 == 0) {
-                sb.append('.')
-            }
-        }
-        return sb.toString()
     }
 }
-
